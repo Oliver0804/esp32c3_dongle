@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32-C3 BLE Dongle 工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 頂部儀器列 -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <span class="brand-mark" aria-hidden="true">BLE</span>
+        <div>
+          <h1 class="brand-title">ESP32-C3 BLE Dongle 工作台</h1>
+          <p class="brand-sub">USB 橋接 · 視覺化 GATT 樹 · 射頻實驗室</p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="field-inline" for="portSelect">
+          <span class="field-label">USB 序列埠</span>
+          <select id="portSelect" class="select-port" aria-label="選擇 USB 序列埠"></select>
+        </label>
+        <button id="refreshPortsBtn" class="btn btn-ghost btn-sm" type="button" title="重新掃描可用序列埠">重新整理</button>
+        <button id="serialToggleBtn" class="btn btn-primary" type="button">連線 Dongle</button>
+      </div>
+
+      <div class="topbar-status" aria-live="polite">
+        <span id="connPill" class="status-pill status-offline">
+          <span class="status-dot"></span>
+          <span id="connPillText">未連線</span>
+        </span>
+        <span class="mac-readout" id="dongleMacText" title="Dongle 本機藍牙位址">MAC --:--:--:--:--:--</span>
+      </div>
+    </header>
+
+    <!-- 三步驟工作流引導條 -->
+    <nav class="stepper-bar" aria-label="操作流程指引">
+      <div id="step1" class="step-item active">
+        <span class="step-num">1</span>
+        <span class="step-label">連線 USB Dongle</span>
+      </div>
+      <div class="step-sep" aria-hidden="true"></div>
+      <div id="step2" class="step-item idle">
+        <span class="step-num">2</span>
+        <span class="step-label">掃描並連線 BLE 裝置</span>
+      </div>
+      <div class="step-sep" aria-hidden="true"></div>
+      <div id="step3" class="step-item idle">
+        <span class="step-num">3</span>
+        <span class="step-label">瀏覽 GATT 樹與互動</span>
+      </div>
+    </nav>
+
+    <!-- 提示訊息條 -->
+    <div id="toastBanner" class="toast-banner hidden" role="status" aria-live="polite"></div>
+
+    <!-- 主雙欄工作區 -->
+    <main class="workspace">
+      <!-- 左欄：已連線裝置（置頂）+ 附近掃描 -->
+      <aside class="panel panel-left">
+        <!-- 已連線裝置 -->
+        <section class="panel-section section-conns">
+          <div class="section-header">
+            <h2>已連線裝置 (<span id="connCount">0</span>/3)</h2>
+            <button id="disconnectAllBtn" class="btn btn-ghost btn-sm" type="button" disabled>全部斷線</button>
+          </div>
+          <div id="activeConnList" class="conn-list">
+            <div class="empty-state empty-compact">尚未連線任何 BLE 裝置。</div>
+          </div>
+        </section>
+
+        <!-- 附近藍牙掃描 -->
+        <section class="panel-section section-scan">
+          <div class="section-header">
+            <h2>附近藍牙掃描</h2>
+            <span id="scanBadge" class="badge badge-neutral">待機</span>
+          </div>
+
+          <div class="scan-primary-bar">
+            <button id="scanStartBtn" class="btn btn-primary scan-cta" type="button" disabled>開始掃描</button>
+            <button id="scanStopBtn" class="btn btn-secondary" type="button" disabled>停止</button>
+            <button id="scanClearBtn" class="btn btn-ghost" type="button" title="清空掃描列表">清空</button>
+          </div>
+
+          <div class="quick-filter-row">
+            <input id="listQuickFilter" type="search" placeholder="即時篩選裝置名稱或 MAC（免重掃）" aria-label="即時篩選掃描清單">
+          </div>
+
+          <details class="adv-box">
+            <summary>進階掃描設定與手動 MAC 連線</summary>
+            <div class="adv-body">
+              <div class="form-row-3">
+                <label class="field">
+                  <span>秒數 (0=持續)</span>
+                  <input id="scanSec" type="number" min="0" max="3600" value="6">
+                </label>
+                <label class="field">
+                  <span>最低 RSSI</span>
+                  <input id="scanRssi" type="number" min="-127" max="0" placeholder="-95">
+                </label>
+                <label class="field field-check">
+                  <input id="scanPassive" type="checkbox">
+                  <span>被動掃描</span>
+                </label>
+              </div>
+              <label class="field">
+                <span>韌體端名稱過濾（重掃生效）</span>
+                <input id="scanFilter" type="text" placeholder="輸入部分裝置名稱（選填）">
+              </label>
+              <div class="manual-connect">
+                <input id="manualMac" type="text" class="mono" placeholder="手動 MAC，如 AA:BB:CC:DD:EE:FF">
+                <select id="manualAddrType" aria-label="位址型態">
+                  <option value="public">public</option>
+                  <option value="random">random</option>
+                </select>
+                <button id="manualConnectBtn" class="btn btn-secondary btn-sm" type="button" disabled>連線</button>
+              </div>
+            </div>
+          </details>
+
+          <div class="list-meta">
+            <span>掃描結果 (<span id="scanCount">0</span>)</span>
+            <span class="hint-text">依 RSSI 由強到弱</span>
+          </div>
+
+          <div id="scanList" class="device-list">
+            <div class="empty-state">請先於上方選擇 USB 序列埠並點擊「連線 Dongle」，接著點擊「開始掃描」。</div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- 右欄：GATT 樹狀結構與 RF 射頻控制 -->
+      <section class="panel panel-right">
+        <div class="tabs-bar" role="tablist">
+          <button class="tab-btn active" data-tab="gatt" role="tab" aria-selected="true" type="button">GATT 樹狀結構與互動</button>
+          <button class="tab-btn" data-tab="rf" role="tab" aria-selected="false" type="button">RF 射頻控制</button>
+        </div>
+
+        <!-- 分頁一：GATT 樹狀結構與互動 -->
+        <div id="tab-gatt" class="tab-pane active" role="tabpanel">
+          <div id="connToolbar" class="conn-toolbar">
+            <div class="conn-summary">
+              <span class="summary-label">目標裝置</span>
+              <span id="activeConnLabel" class="mono summary-value">尚未選擇連線</span>
+            </div>
+            <div class="btn-group">
+              <button id="discoverBtn" class="btn btn-secondary btn-sm" type="button" disabled>重新探索</button>
+              <div class="inline-mtu">
+                <input id="mtuInput" type="number" min="23" max="517" value="517" aria-label="ATT MTU 大小">
+                <button id="mtuBtn" class="btn btn-secondary btn-sm" type="button" disabled>交換 MTU</button>
+              </div>
+              <button id="rssiBtn" class="btn btn-secondary btn-sm" type="button" disabled>讀取 RSSI</button>
+              <button id="pairBtn" class="btn btn-secondary btn-sm" type="button" disabled>配對加密</button>
+              <button id="disconnectOneBtn" class="btn btn-danger btn-sm" type="button" disabled>斷開連線</button>
+            </div>
+          </div>
+
+          <!-- Passkey 輸入提示列 -->
+          <div id="passkeyBar" class="passkey-bar hidden">
+            <span>裝置要求輸入配對 PIN 碼 (conn=<strong id="passkeyConn">0</strong>)：</span>
+            <input id="passkeyInput" type="text" class="mono" maxlength="6" placeholder="6 位數字">
+            <button id="passkeySendBtn" class="btn btn-primary btn-sm" type="button">送出 PIN</button>
+          </div>
+
+          <!-- 主從雙欄工作台：左 GATT 樹 / 右 Node Inspector + 收發流 -->
+          <div class="gatt-workbench">
+            <!-- 左：視覺化 GATT 樹面板 -->
+            <div class="gatt-tree-pane">
+              <div class="tree-toolbar">
+                <input id="gattSearchInput" type="search" class="tree-search" placeholder="搜尋 Service / Char / UUID / Handle..." aria-label="搜尋 GATT 節點">
+                <div class="tree-toolbar-actions">
+                  <button id="treeExpandAllBtn" class="btn btn-ghost btn-sm" type="button" title="展開所有服務與特徵值">全部展開</button>
+                  <button id="treeCollapseAllBtn" class="btn btn-ghost btn-sm" type="button" title="收合所有服務">全部收合</button>
+                  <div class="view-switch" role="group" aria-label="GATT 檢視模式">
+                    <button class="view-btn active" data-view="tree" type="button">階層樹</button>
+                    <button class="view-btn" data-view="diagram" type="button">視覺拓樸圖</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sub-header">
+                <div class="legend-strip">
+                  <span class="legend-chip"><i class="dot-svc"></i>SVC 服務</span>
+                  <span class="legend-chip"><i class="dot-chr"></i>CHR 特徵值</span>
+                  <span class="legend-chip"><i class="dot-dsc"></i>DSC 描述符</span>
+                </div>
+                <span id="gattStats" class="mono hint-text">—</span>
+              </div>
+
+              <div id="demoBanner" class="demo-banner hidden">
+                <span>目前為「範例 GATT 預覽模式」（僅供視覺檢視與測試操作，不會傳送序列埠指令）</span>
+                <button id="exitDemoTreeBtn" class="btn btn-ghost btn-sm" type="button">結束預覽</button>
+              </div>
+
+              <div id="gattTree" class="gatt-tree-canvas">
+                <div class="empty-hero">
+                  <div class="empty-hero-title">尚未選擇已連線的 BLE 裝置</div>
+                  <p class="empty-hero-desc">請先從左側掃描並連線 BLE 裝置，Dongle 會自動探索完整的 Service → Characteristic → Descriptor 階層樹。</p>
+                  <button id="loadDemoTreeBtn" class="btn btn-secondary btn-sm" type="button">預覽範例 GATT 樹</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 右：節點檢視器與即時資料流 -->
+            <div class="gatt-inspector-pane">
+              <section class="inspector-panel">
+                <div class="sub-header">
+                  <h3>節點檢視器 (Inspector)</h3>
+                  <span id="inspectorKindBadge" class="badge badge-neutral">未選取</span>
+                </div>
+                <div id="nodeInspector" class="inspector-body">
+                  <div class="empty-state">點擊左側樹狀結構中的任一 Service、Characteristic 或 Descriptor 節點，即可在此讀取、寫入、訂閱與解碼數值。</div>
+                </div>
+              </section>
+
+              <section class="stream-panel">
+                <div class="sub-header">
+                  <h3>即時收發紀錄</h3>
+                  <div class="btn-group">
+                    <div class="segmented-sm" role="group" aria-label="資料流篩選">
+                      <button id="logFilterAll" class="seg-btn active" type="button">全部</button>
+                      <button id="logFilterSelected" class="seg-btn" type="button">僅選中特徵值</button>
+                    </div>
+                    <button id="clearDataLogBtn" class="btn btn-ghost btn-sm" type="button">清空</button>
+                  </div>
+                </div>
+                <div id="dataLogList" class="data-log-list">
+                  <div class="empty-state empty-compact">尚無 Read / Write / Notify 資料紀錄。</div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+
+        <!-- 分頁二：RF 射頻控制 -->
+        <div id="tab-rf" class="tab-pane" role="tabpanel">
+          <div class="rf-grid">
+            <!-- TX 功率控制 -->
+            <article class="rf-card">
+              <div class="section-header">
+                <h3>BLE TX 發射功率</h3>
+                <button id="txpwrRefreshBtn" class="btn btn-ghost btn-sm" type="button" disabled>重新讀取</button>
+              </div>
+              <div class="rf-metrics" id="txpwrMetrics">
+                <div class="metric-box"><span>DEFAULT</span><strong id="pwrDefault" class="mono">--</strong></div>
+                <div class="metric-box"><span>ADV</span><strong id="pwrAdv" class="mono">--</strong></div>
+                <div class="metric-box"><span>SCAN</span><strong id="pwrScan" class="mono">--</strong></div>
+                <div class="metric-box"><span>INIT</span><strong id="pwrInit" class="mono">--</strong></div>
+              </div>
+              <div class="rf-form">
+                <label class="field">
+                  <span>套用範圍</span>
+                  <select id="txpwrScope">
+                    <option value="default">default（預設）</option>
+                    <option value="scan">scan（掃描）</option>
+                    <option value="adv">adv（廣播）</option>
+                    <option value="init">init（發起連線）</option>
+                    <option value="conn">conn（目前連線）</option>
+                    <option value="all">all（全部範圍）</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>功率等級 (dBm)</span>
+                  <select id="txpwrDbm">
+                    <option value="-24">-24 dBm</option>
+                    <option value="-21">-21 dBm</option>
+                    <option value="-18">-18 dBm</option>
+                    <option value="-15">-15 dBm</option>
+                    <option value="-12">-12 dBm</option>
+                    <option value="-9">-9 dBm</option>
+                    <option value="-6">-6 dBm</option>
+                    <option value="-3">-3 dBm</option>
+                    <option value="0">0 dBm</option>
+                    <option value="3">+3 dBm</option>
+                    <option value="6">+6 dBm</option>
+                    <option value="9" selected>+9 dBm</option>
+                    <option value="12">+12 dBm</option>
+                    <option value="15">+15 dBm</option>
+                    <option value="18">+18 dBm</option>
+                    <option value="20">+20 dBm</option>
+                  </select>
+                </label>
+                <button id="txpwrApplyBtn" class="btn btn-primary" type="button" disabled>套用功率</button>
+              </div>
+            </article>
+
+            <!-- BLE PHY 切換 -->
+            <article class="rf-card">
+              <div class="section-header">
+                <h3>BLE PHY 速率與調變</h3>
+                <button id="phyGetBtn" class="btn btn-ghost btn-sm" type="button" disabled>讀取連線 PHY</button>
+              </div>
+              <div class="phy-readout">
+                <span>目前連線 PHY：</span>
+                <strong id="phyStatusText" class="mono">未連線 / 未查詢</strong>
+              </div>
+              <div class="rf-form">
+                <label class="field">
+                  <span>預設偏好 PHY（新連線）</span>
+                  <div class="inline-pair">
+                    <select id="phyDefaultSel">
+                      <option value="1m">1M</option>
+                      <option value="2m">2M</option>
+                      <option value="coded">Coded</option>
+                      <option value="any" selected>Any (1M|2M|Coded)</option>
+                    </select>
+                    <button id="phyDefaultBtn" class="btn btn-secondary" type="button" disabled>設定預設</button>
+                  </div>
+                </label>
+                <label class="field">
+                  <span>切換目前連線 PHY</span>
+                  <div class="inline-pair">
+                    <select id="phyConnSel">
+                      <option value="1m">1M</option>
+                      <option value="2m">2M</option>
+                      <option value="coded">Coded (Auto)</option>
+                      <option value="coded_s2">Coded S=2</option>
+                      <option value="coded_s8">Coded S=8</option>
+                      <option value="any">Any</option>
+                    </select>
+                    <button id="phySetBtn" class="btn btn-primary" type="button" disabled>切換 PHY</button>
+                  </div>
+                </label>
+              </div>
+            </article>
+
+            <!-- BLE DTM 射頻測試 -->
+            <article class="rf-card rf-card-wide">
+              <div class="section-header">
+                <h3>BLE DTM 直接測試模式 (Direct Test Mode)</h3>
+                <span id="dtmBadge" class="badge badge-neutral">待機</span>
+              </div>
+              <p class="rf-note">啟動 DTM 前須先中斷所有 BLE 連線；測試結束請點擊「停止 DTM」以恢復正常掃描與連線。</p>
+              <div class="dtm-grid">
+                <label class="field">
+                  <span>頻道 (0..39) · <strong id="dtmFreqLabel" class="mono">2402 MHz</strong></span>
+                  <input id="dtmCh" type="range" min="0" max="39" value="0">
+                </label>
+                <label class="field">
+                  <span>封包長度 (Bytes)</span>
+                  <input id="dtmLen" type="number" min="0" max="255" value="37">
+                </label>
+                <label class="field">
+                  <span>Payload 樣式</span>
+                  <select id="dtmPayload">
+                    <option value="0">0: PRBS9</option>
+                    <option value="1">1: 11110000</option>
+                    <option value="2">2: 10101010</option>
+                    <option value="3">3: PRBS15</option>
+                    <option value="4">4: 11111111</option>
+                    <option value="5">5: 00000000</option>
+                    <option value="6">6: 00001111</option>
+                    <option value="7">7: 01010101</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>測試 PHY</span>
+                  <select id="dtmPhy">
+                    <option value="1m">1M PHY</option>
+                    <option value="2m">2M PHY</option>
+                    <option value="coded_s8">Coded S=8</option>
+                    <option value="coded_s2">Coded S=2 (僅 TX)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="btn-group">
+                <button id="dtmTxBtn" class="btn btn-primary" type="button" disabled>啟動 DTM TX</button>
+                <button id="dtmRxBtn" class="btn btn-secondary" type="button" disabled>啟動 DTM RX</button>
+                <button id="dtmStopBtn" class="btn btn-danger" type="button" disabled>停止 DTM</button>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 底部可收合原始指令與事件監看台（預設收合） -->
+    <footer class="console-drawer">
+      <div class="console-header">
+        <button id="consoleToggleBtn" class="console-title-btn" type="button" aria-expanded="false">
+          <span class="console-toggle-label">▶ 原始指令與事件監看台</span>
+          <span id="consolePreview" class="console-preview mono">就緒</span>
+        </button>
+        <div class="btn-group">
+          <button id="clearConsoleBtn" class="btn btn-ghost btn-sm" type="button">清空日誌</button>
+        </div>
+      </div>
+      <div id="consoleBody" class="console-body collapsed">
+        <div id="consoleLog" class="console-log mono"></div>
+        <form id="consoleForm" class="console-input-row">
+          <input id="consoleInput" type="text" class="mono" placeholder="手動輸入 Dongle 指令，例如 help、status、scan start 5..." autocomplete="off" disabled>
+          <button id="consoleSendBtn" class="btn btn-primary btn-sm" type="submit" disabled>送出</button>
+        </form>
+      </div>
+    </footer>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
